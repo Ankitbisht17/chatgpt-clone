@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Chat</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+        rel="stylesheet"
+        href="{{ url_for('static', filename='style.css') }}"
+    />
+</head>
+<body>
+<div class="app">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+        <div class="sidebar-top">
+            <button id="new-chat-btn" class="pill-btn">
+                <span class="plus">+</span>
+                <span>New chat</span>
+            </button>
+        </div>
+        <div class="sidebar-middle">
+            <div class="sidebar-label">Chats</div>
+            <div id="session-list" class="session-list"></div>
+        </div>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main class="chat-area">
+        <header class="chat-header">
+            <div class="model-pill">GPT-4o mini</div>
+        </header>
+
+        <section id="chat-window" class="chat-window">
+            <!-- Messages injected here -->
+        </section>
+
+        <footer class="chat-footer">
+            <form id="chat-form" class="chat-input-area">
+                <div class="input-row">
+                    <button type="button" id="file-btn" class="icon-btn" title="Attach file">
+                        📎
+                    </button>
+                    <textarea
+                        id="message-input"
+                        placeholder="Message GPT-4o mini"
+                        rows="1"
+                    ></textarea>
+                    <button type="submit" id="send-btn" class="icon-btn" title="Send">
+                        ➤
+                    </button>
+                </div>
+                <input type="file" id="file-input" style="display: none" />
+                <div id="helper-text" class="helper-text">
+                    Press <span>Enter</span> to send, <span>Shift + Enter</span> for new line.
+                </div>
+            </form>
+        </footer>
+    </main>
+</div>
+
+<script>
+    const INITIAL_SESSION_ID = "{{ session_id }}";
+</script>
+
+<script>
+    let currentSessionId = INITIAL_SESSION_ID;
+    const chatWindow   = document.getElementById("chat-window");
+    const sessionList  = document.getElementById("session-list");
+    const chatForm     = document.getElementById("chat-form");
+    const messageInput = document.getElementById("message-input");
+    const newChatBtn   = document.getElementById("new-chat-btn");
+    const fileBtn      = document.getElementById("file-btn");
+    const fileInput    = document.getElementById("file-input");
+
+    // ------- UI Helpers -------
+
+    function appendMessage(role, text) {
+        const row = document.createElement("div");
+        row.classList.add("message-row", role === "user" ? "user" : "assistant");
+
+        const bubble = document.createElement("div");
+        bubble.classList.add("bubble");
+        bubble.textContent = text;
+
+        row.appendChild(bubble);
+        chatWindow.appendChild(row);
+        chatWindow.scrollTop = chatWindow.scrollHeight;
+    }
+
+    function appendTypingIndicator() {
+        const row = document.createElement("div");
+        row.classList.add("message-row", "assistant", "typing-indicator");
+
+        const bubble = document.createElement("div");
+        bubble.classList.add("bubble");
+
+        bubble.innerHTML = `
+            <span class="dot"></span>
+            <span class="dot"></span>
+            <span class="dot"></span>
+        `;
+        row.appendChild(bubble);
+        chatWindow.appendChild(row);
+        chatWindow.scrollTop = chatWindow.scrollHeight;
+    }
+
+    function removeTypingIndicator() {
+        document
+            .querySelectorAll(".typing-indicator")
+            .forEach(el => el.remove());
+    }
+
+    function clearChatWindow() {
+        chatWindow.innerHTML = "";
+    }
+
+    function setActiveSession(id) {
+        currentSessionId = id;
+        document
+            .querySelectorAll(".session-item")
+            .forEach(item => {
+                item.classList.toggle("active", item.dataset.id === id);
+            });
+    }
+
+    // ------- API Calls -------
+
+    async function loadSessions() {
+        try {
+            const res = await fetch("/api/sessions");
+            const data = await res.json();
+            sessionList.innerHTML = "";
+
+            data.sessions.forEach(s => {
+                const item = document.createElement("div");
+                item.classList.add("session-item");
+                item.dataset.id = s.id;
+
+                const titleSpan = document.createElement("span");
+                titleSpan.classList.add("session-title");
+                titleSpan.textContent = s.title || "New chat";
+                titleSpan.addEventListener("click", () => {
+                    setActiveSession(s.id);
+                    loadHistory(s.id);
+                });
+
+                const delBtn = document.createElement("button");
+                delBtn.classList.add("delete-chat-btn");
+                delBtn.textContent = "🗑";
+                delBtn.title = "Delete chat";
+                delBtn.addEventListener("click", async (e) => {
+                    e.stopPropagation();
+                    await deleteSession(s.id);
+                });
+
+                item.appendChild(titleSpan);
+                item.appendChild(delBtn);
+                sessionList.appendChild(item);
+            });
+
+            setActiveSession(currentSessionId);
+        } catch (err) {
+            console.error("Error loading sessions:", err);
+        }
+    }
+
+    async function loadHistory(sessionId) {
+        clearChatWindow();
+        try {
+            const res = await fetch(`/api/history/${sessionId}`);
+            const data = await res.json();
+            if (data.error) {
+                appendMessage("assistant", data.error);
+                return;
+            }
+            data.messages.forEach(m => {
+                appendMessage(m.role, m.content);
+            });
+        } catch (err) {
+            console.error("Error loading history:", err);
+            appendMessage("assistant", "Failed to load chat history.");
+        }
+    }
+
+    async function sendMessage(message) {
+        appendMessage("user", message);
+        appendTypingIndicator();
+
+        try {
+            const res = await fetch("/api/chat", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    session_id: currentSessionId,
+                    message: message,
+                }),
+            });
+
+            const data = await res.json();
+            removeTypingIndicator();
+
+            if (data.error) {
+                appendMessage("assistant", data.error);
+                return;
+            }
+
+            currentSessionId = data.session_id;
+            appendMessage("assistant", data.reply);
+            await loadSessions(); // refresh titles
+        } catch (err) {
+            console.error("Error sending message:", err);
+            removeTypingIndicator();
+            appendMessage("assistant", "Failed to reach the server.");
+        }
+    }
+
+    async function createNewChat() {
+        try {
+            const res = await fetch("/api/new_session", { method: "POST" });
+            const data = await res.json();
+            currentSessionId = data.session_id;
+            clearChatWindow();
+            appendMessage("assistant", "Hi! How can I help you today?");
+            await loadSessions();
+        } catch (err) {
+            console.error("Error creating new chat:", err);
+        }
+    }
+
+    async function deleteSession(sessionId) {
+        try {
+            const res = await fetch(`/api/delete_session/${sessionId}`, {
+                method: "DELETE",
+            });
+            const data = await res.json();
+            currentSessionId = data.session_id;
+            clearChatWindow();
+            appendMessage("assistant", "Chat deleted. This is a new chat.");
+            await loadSessions();
+            await loadHistory(currentSessionId);
+        } catch (err) {
+            console.error("Error deleting session:", err);
+        }
+    }
+
+    async function uploadFile(file) {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("session_id", currentSessionId);
+
+        try {
+            const res = await fetch("/api/upload_file", {
+                method: "POST",
+                body: formData,
+            });
+            const data = await res.json();
+
+            if (data.error) {
+                appendMessage("assistant", data.error);
+                return;
+            }
+
+            currentSessionId = data.session_id;
+            appendMessage("assistant", `File "${data.filename}" uploaded and added to context.`);
+            await loadSessions();
+        } catch (err) {
+            console.error("Error uploading file:", err);
+            appendMessage("assistant", "Failed to upload file.");
+        }
+    }
+
+    // ------- Event Listeners -------
+
+    chatForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const msg = messageInput.value.trim();
+        if (!msg) return;
+        messageInput.value = "";
+        messageInput.style.height = "auto";
+        sendMessage(msg);
+    });
+
+    // Enter to send, Shift+Enter for newline
+    messageInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            chatForm.dispatchEvent(new Event("submit"));
+        }
+    });
+
+    // Auto-grow textarea
+    messageInput.addEventListener("input", () => {
+        messageInput.style.height = "auto";
+        messageInput.style.height = messageInput.scrollHeight + "px";
+    });
+
+    newChatBtn.addEventListener("click", () => {
+        createNewChat();
+    });
+
+    fileBtn.addEventListener("click", () => {
+        fileInput.click();
+    });
+
+    fileInput.addEventListener("change", () => {
+        if (fileInput.files && fileInput.files[0]) {
+            uploadFile(fileInput.files[0]);
+            fileInput.value = "";
+        }
+    });
+
+    // Init
+    document.addEventListener("DOMContentLoaded", () => {
+        loadSessions();
+        loadHistory(currentSessionId);
+    });
+</script>
+</body>
+</html>
